@@ -243,9 +243,64 @@ const F = (() => {
     return txs().filter((t) => t.status === 'pendente' && t.date <= lim).sort((a, b) => a.date.localeCompare(b.date));
   }
 
+  /**
+   * Baixa parcial de uma receita ou despesa pendente.
+   * - Se amount === t.amount: efetiva o lançamento inteiro (baixa total).
+   * - Se 0 < amount < t.amount: cria um novo lançamento efetivado com o valor baixado
+   *   e reduz o lançamento pendente original para o valor restante.
+   */
+  async function partialSettle(txId, { amount, date = U.today(), account_id, notes } = {}) {
+    const t = Store.get('transactions', txId);
+    if (!t) throw new Error('Lançamento não encontrado.');
+    if (t.type !== 'receita' && t.type !== 'despesa') throw new Error('Baixa parcial só é permitida para receitas e despesas.');
+    if (t.status !== 'pendente') throw new Error('Somente lançamentos pendentes podem receber baixa parcial.');
+    const paid = Math.round(amount || 0);
+    if (!(paid > 0)) throw new Error('Informe um valor maior que zero.');
+    if (paid > t.amount) throw new Error('O valor da baixa não pode ser maior que o valor em aberto.');
+    const effDate = /^\d{4}-\d{2}-\d{2}$/.test(date || '') ? date : U.today();
+    const accId = account_id !== undefined ? (account_id || null) : (t.account_id || null);
+
+    if (paid === t.amount) {
+      const next = { ...t, status: 'efetivada', date: effDate, account_id: accId };
+      if (notes && notes.trim()) next.notes = [t.notes, notes.trim()].filter(Boolean).join('\n');
+      delete next.manual_open;
+      const saved = await Store.upsert('transactions', next);
+      if (t.debt_id && typeof Debts !== 'undefined' && Debts.onTxStatusChange) await Debts.onTxStatusChange(t, saved);
+      return { mode: 'full', settled: saved, remainder: null };
+    }
+
+    const baseDesc = (t.description || '').replace(/\s*\(baixa parcial\)\s*$/i, '').trim();
+    const paidTx = {
+      id: U.uuid(),
+      type: t.type,
+      amount: paid,
+      date: effDate,
+      description: `${baseDesc} (baixa parcial)`,
+      account_id: accId,
+      to_account_id: null,
+      category_id: t.category_id || null,
+      estorno: !!t.estorno,
+      status: 'efetivada',
+      notes: (notes && notes.trim()) ? notes.trim() : (t.notes || ''),
+      tags: Array.isArray(t.tags) ? [...t.tags] : [],
+      partial_of: t.id,
+      ...(t.debt_id ? { debt_id: t.debt_id } : {}),
+    };
+    const remTx = {
+      ...t,
+      amount: t.amount - paid,
+      status: 'pendente',
+      partial_paid_total: (t.partial_paid_total || 0) + paid,
+      partial_original_amount: t.partial_original_amount || t.amount,
+    };
+    await Store.upsertMany('transactions', [remTx, paidTx]);
+    if (t.debt_id && typeof Debts !== 'undefined' && Debts.onPartialPay) await Debts.onPartialPay(t, paid, effDate);
+    return { mode: 'partial', settled: paidTx, remainder: remTx };
+  }
+
   return {
     ACCOUNT_TYPES, TX_TYPES, ADJ_CAT, DEFAULT_CATEGORIES, seedIfEmpty, accounts, categories, txs, catName, catColor, accName,
     effect, balance, totals, summary, monthly, netWorthSeries, createTransaction, adjustBalance, invoiceMonth, invoices,
-    budgetStatus, buildLearner, upcoming, isDone, val, counted, isCardCredit, cardCreditIsIncome, isParcelado,
+    budgetStatus, buildLearner, upcoming, isDone, val, counted, isCardCredit, cardCreditIsIncome, isParcelado, partialSettle,
   };
 })();

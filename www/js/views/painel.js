@@ -105,7 +105,7 @@ Views.painel = {
         <ul class="mini">${accs.map((a) => { const b = F.balance(a.id); return `<li style="cursor:pointer" data-acc="${a.id}"><i class="av" style="background:${U.esc(a.color || '#4f46e5')}">${a.type === 'cartao' ? UI.icon('card') : UI.initials(a.name)}</i><span><b style="font-weight:600">${U.esc(a.name)}</b><br><small class="muted">${F.ACCOUNT_TYPES[a.type] || ''}</small></span><b class="money ${UI.moneyClass(b)}">${U.money(b)}</b></li>`; }).join('')}</ul>
       </div>
       <div class="card"><div class="row between"><h3>Contas a pagar e receber</h3><a href="#ptx" class="small" data-a="pendentes">ver pendentes</a></div>
-        ${up.length ? `<ul class="mini">${up.map((t) => `<li><span><b>${U.esc(t.description)}</b><br><small class="muted">${U.fmtDate(t.date)} • ${U.esc(t.type === 'transferencia' ? 'Transferência' : F.catName(t.category_id))}</small></span>${t.date < hoje ? '<span class="badge neg" style="flex:none">atrasado</span>' : ''}<b class="money ${t.type === 'receita' ? 'pos' : t.type === 'despesa' ? 'neg' : ''}">${U.money(t.amount)}</b><button class="btn sm" data-pay="${t.id}" title="Marcar como pago/recebido">${UI.icon('check')}</button></li>`).join('')}</ul>` : '<p class="empty">Nenhuma conta pendente nos próximos 15 dias.</p>'}
+        ${up.length ? `<ul class="mini">${up.map((t) => `<li><span><b>${U.esc(t.description)}</b><br><small class="muted">${U.fmtDate(t.date)} • ${U.esc(t.type === 'transferencia' ? 'Transferência' : F.catName(t.category_id))}</small></span>${t.date < hoje ? '<span class="badge neg" style="flex:none">atrasado</span>' : ''}<b class="money ${t.type === 'receita' ? 'pos' : t.type === 'despesa' ? 'neg' : ''}">${U.money(t.amount)}</b>${t.type !== 'transferencia' ? `<button class="btn sm ghost" data-partial="${t.id}" title="Registrar baixa parcial">Parcial</button>` : ''}<button class="btn sm" data-pay="${t.id}" title="Marcar como pago/recebido">${UI.icon('check')}</button></li>`).join('')}</ul>` : '<p class="empty">Nenhuma conta pendente nos próximos 15 dias.</p>'}
       </div>
     </div>
     <h2 class="dsec" id="ptxh">${UI.icon('lancamentos')} Lançamentos</h2>
@@ -115,6 +115,10 @@ Views.painel = {
   bind(root) {
     bindMonthNav(root, () => App.state.month, (v) => (App.state.month = v));
     root.querySelectorAll('[data-acc]').forEach((li) => (li.onclick = () => App.go('conta', li.dataset.acc)));
+    root.querySelectorAll('[data-partial]').forEach((b) => (b.onclick = () => {
+      const t = Store.get('transactions', b.dataset.partial);
+      if (t) Views.lancamentos.partialModal(t);
+    }));
     root.querySelectorAll('[data-pay]').forEach((b) => (b.onclick = async () => {
       const t = Store.get('transactions', b.dataset.pay);
       const upd = await Store.upsert('transactions', { ...t, status: 'efetivada' });
