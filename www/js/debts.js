@@ -246,11 +246,12 @@ const Debts = (() => {
         else if (forceSettleUntilNext && it.date < today) nextStatus = 'efetivada';
         else if (debt.paid_until_next && it.date < today && !cur.manual_open) nextStatus = 'efetivada';
 
+        const expectedAmt = cur.partial_paid_total > 0 ? Math.max(1, debt.installment - cur.partial_paid_total) : debt.installment;
         if (nextStatus !== 'pendente') {
           settledExistingCount++;
-          settledExistingSum += debt.installment;
+          settledExistingSum += expectedAmt;
         }
-        if (cur.id === id && cur.date === it.date && cur.amount === debt.installment && cur.description === description
+        if (cur.id === id && cur.date === it.date && cur.amount === expectedAmt && cur.description === description
           && (cur.account_id || null) === accId && cur.category_id === CAT && cur.status === nextStatus
           && cur.installment === it.number && cur.installments === it.total) {
           continue;
@@ -264,7 +265,7 @@ const Debts = (() => {
           to_account_id: null,
           category_id: CAT,
           date: it.date,
-          amount: debt.installment,
+          amount: expectedAmt,
           description,
           status: nextStatus,
           debt_id: debt.id,
@@ -412,6 +413,20 @@ const Debts = (() => {
     return null;
   }
 
+  /** Reduz o saldo devedor quando há baixa parcial de uma parcela sem quitar a parcela inteira */
+  async function onPartialPay(tx, paidAmount, payDate) {
+    if (!tx || !tx.debt_id || !(paidAmount > 0)) return null;
+    const debt = Store.get('debts', tx.debt_id);
+    if (!debt) return null;
+    const bal = Math.max(0, (debt.balance || 0) - paidAmount);
+    const upd = { ...debt, balance: bal, balance_date: payDate || U.today() };
+    if (debt.overdue > 0) {
+      upd.overdue = Math.max(0, debt.overdue - paidAmount);
+      if (upd.overdue === 0 && upd.status === 'atrasada') upd.status = 'em_dia';
+    }
+    return Store.upsert('debts', upd);
+  }
+
   /** Atualiza parcelas restantes caso parcelas pendentes sejam excluídas diretamente em Despesas */
   async function reconcileAfterTxRemove(debtId) {
     if (!debtId) return;
@@ -530,7 +545,7 @@ const Debts = (() => {
 
   return {
     KINDS, LOAN_KINDS, isLoan, STATUS, SOURCES, OFFICIAL, CAT, ensureCategory, list, cardDebts, overview, avgIncome, minPayment, simulate,
-    dateForYM, calcSchedule, endDate, syncExpenses, settleUntilNext, toggleInstallment, syncExistingLoans, onTxStatusChange, reconcileAfterTxRemove, remove,
+    dateForYM, calcSchedule, endDate, syncExpenses, settleUntilNext, toggleInstallment, syncExistingLoans, onTxStatusChange, onPartialPay, reconcileAfterTxRemove, remove,
     pay, installmentsOf, payments, paidPayments, pendingInstallments, parseSCR, saveSCR, kindOf,
   };
 })();

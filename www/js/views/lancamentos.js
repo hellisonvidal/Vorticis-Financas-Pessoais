@@ -24,14 +24,18 @@ const TxScreens = (() => {
     // nas telas de Receitas/Despesas o valor aparece sem sinal (a tela já diz o que é)
     const shown = kind && !accId ? U.money(F.val(t)) : isT && !accId ? U.money(t.amount) : U.money(v);
     const mcls = kind ? (t.estorno ? 'muted' : KIND[kind].cls) : isT && !accId ? '' : UI.moneyClass(v);
-    const tagsX = (t.estorno ? ' <span class="badge info">estorno</span>' : '') + (!F.counted(t) && F.isCardCredit(t) ? ' <span class="badge" title="Crédito no cartão: não entra como receita (Configurações)">não é receita</span>' : '') + (F.isParcelado(t) ? ' <span class="badge">parcelado</span>' : '');
+    const tagsX = (t.estorno ? ' <span class="badge info">estorno</span>' : '')
+      + (!F.counted(t) && F.isCardCredit(t) ? ' <span class="badge" title="Crédito no cartão: não entra como receita (Configurações)">não é receita</span>' : '')
+      + (F.isParcelado(t) ? ' <span class="badge">parcelado</span>' : '')
+      + (t.partial_of ? ' <span class="badge info">parcial</span>' : '')
+      + (pend && t.partial_paid_total > 0 ? ` <span class="badge info" title="Já baixado: ${U.money(t.partial_paid_total)}">restante</span>` : '');
     const pendLabel = t.date < U.today() ? 'atrasado' : t.type === 'receita' ? 'a receber' : t.type === 'despesa' ? 'a pagar' : 'pendente';
     return `<li class="tx ${pend ? 'pend' : ''}" data-id="${t.id}">
       ${check ? `<input type="checkbox" data-sel="${t.id}" ${sel && sel.has(t.id) ? 'checked' : ''} aria-label="Selecionar">` : ''}
       <span class="ic" style="background:${esc(color)}">${isT ? icon('transfer') : UI.initials(cat)}</span>
       <span class="info"><b>${esc(t.description)}${tagsX}</b><small>${esc(cat)} • ${esc(where)}${t.tags && t.tags.length ? ' • #' + t.tags.map(esc).join(' #') : ''}</small></span>
       <span class="val"><span class="money ${mcls}">${shown}</span>
-      ${pend ? `<small><button class="badge warn" data-toggle="${t.id}" title="Marcar como ${t.type === 'receita' ? 'recebido' : 'pago'}">${pendLabel}</button></small>` : ''}</span>
+      ${pend ? `<small><button class="badge warn" data-toggle="${t.id}" title="Marcar como ${t.type === 'receita' ? 'recebido' : 'pago'}">${pendLabel}</button>${!isT ? ` <button class="badge" data-partial="${t.id}" title="Registrar baixa parcial">parcial</button>` : ''}</small>` : ''}</span>
     </li>`;
   }
   function groupedList(list, opts = {}) {
@@ -46,6 +50,8 @@ const TxScreens = (() => {
 
   function bindList(root, accId, sel) {
     root.addEventListener('click', async (e) => {
+      const pt = e.target.closest('[data-partial]');
+      if (pt) { e.stopPropagation(); partialModal(Store.get('transactions', pt.dataset.partial)); return; }
       const tg = e.target.closest('[data-toggle]');
       if (tg) { e.stopPropagation(); const t = Store.get('transactions', tg.dataset.toggle); const upd = await Store.upsert('transactions', { ...t, status: 'efetivada' }); if (t.debt_id) await Debts.onTxStatusChange(t, upd); UI.toast(t.type === 'receita' ? 'Marcado como recebido' : t.type === 'despesa' ? 'Marcado como pago' : 'Marcado como efetivado', 'ok'); return; }
       if (e.target.matches('[data-sel]')) { e.stopPropagation(); return; }
@@ -291,7 +297,8 @@ const TxScreens = (() => {
       <p class="err" id="terr"></p>`;
     const actions = [];
     if (!isNew) actions.push({ label: icon('trash') + 'Excluir', cls: 'danger', left: true, onClick: async () => !!(await removeTx(t)) });
-    if (!isNew) actions.push({ label: 'Duplicar', onClick: () => { const c = { ...t }; delete c.id; delete c.group_id; delete c.installment; delete c.installments; delete c.fitid; delete c.debt_id; delete c.debt_installment; setTimeout(() => form(null, { ...c, date: U.today() }), 0); } });
+    if (!isNew && t.status === 'pendente' && t.type !== 'transferencia') actions.push({ label: 'Baixa parcial', onClick: () => { setTimeout(() => partialModal(t), 0); } });
+    if (!isNew) actions.push({ label: 'Duplicar', onClick: () => { const c = { ...t }; delete c.id; delete c.group_id; delete c.installment; delete c.installments; delete c.fitid; delete c.debt_id; delete c.debt_installment; delete c.partial_of; delete c.partial_paid_total; delete c.partial_original_amount; setTimeout(() => form(null, { ...c, date: U.today() }), 0); } });
     actions.push({ label: 'Cancelar' });
     if (isNew) actions.push({ label: 'Salvar e novo', onClick: async (b) => { if (!(await save(b))) return false; setTimeout(() => form(null, { type: t.type, account_id: $('#ta', b).value, date: $('#td', b).value }), 0); } });
     actions.push({ label: 'Salvar', cls: 'primary', onClick: (b) => save(b) });
@@ -378,13 +385,69 @@ const TxScreens = (() => {
     UI.toast('Lançamento excluído', 'ok'); return true;
   }
 
-  return { screen, form, row, groupedList, bindList, signed, removeTx, NEW_TITLE };
+  function partialModal(tx) {
+    if (!tx || tx.status !== 'pendente' || (tx.type !== 'receita' && tx.type !== 'despesa')) return;
+    const t = Store.get('transactions', tx.id) || tx;
+    const isRec = t.type === 'receita';
+    const verbo = isRec ? 'receber' : 'pagar';
+    const body = `
+      <p style="margin:0 0 10px"><b>${U.esc(t.description)}</b><br>
+      <span class="small muted">Valor em aberto: <b class="money ${isRec ? 'pos' : 'neg'}">${U.money(t.amount)}</b>${t.partial_paid_total > 0 ? ` • já baixado: ${U.money(t.partial_paid_total)}` : ''}</span></p>
+      <div class="form">
+        <label class="field"><span>Valor a ${verbo} (R$)</span><input class="input big" id="pv" inputmode="decimal" placeholder="0,00" autocomplete="off"></label>
+        <label class="field"><span>Data da baixa</span><input class="input" type="date" id="pd" value="${U.today()}" required></label>
+        <label class="field full"><span>Conta</span><select class="input" id="pa">${!t.account_id ? UI.opt('', '— Sem conta —', '') : ''}${UI.accountOptions(t.account_id || '', { archived: !!(t.account_id && Store.get('accounts', t.account_id) && Store.get('accounts', t.account_id).archived) })}</select></label>
+        <label class="field full"><span>Observação (opcional)</span><input class="input" id="pn" placeholder="Ex.: primeira parte, pagamento em dinheiro…"></label>
+      </div>
+      <p class="small muted" id="pprev" style="margin:8px 0 0">Informe um valor menor que ${U.money(t.amount)} para manter o restante em aberto.</p>
+      <p class="err" id="perr"></p>`;
+    UI.modal({
+      title: `Baixa parcial — ${isRec ? 'Receita' : 'Despesa'}`,
+      body,
+      actions: [
+        { label: 'Cancelar' },
+        {
+          label: isRec ? 'Registrar recebimento' : 'Registrar pagamento',
+          cls: 'primary',
+          onClick: async (b) => {
+            const err = (m) => { $('#perr', b).textContent = m; return false; };
+            const val = U.parseMoney($('#pv', b).value);
+            if (val === null || val <= 0) return err('Informe um valor maior que zero.');
+            if (val > t.amount) return err(`O valor não pode ultrapassar ${U.money(t.amount)}.`);
+            const date = $('#pd', b).value;
+            if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return err('Informe a data da baixa.');
+            try {
+              const res = await F.partialSettle(t.id, { amount: val, date, account_id: $('#pa', b).value || null, notes: $('#pn', b).value });
+              if (res.mode === 'full') UI.toast(isRec ? 'Receita recebida integralmente' : 'Despesa paga integralmente', 'ok');
+              else UI.toast(`Baixa parcial de ${U.money(val)} registrada • restam ${U.money(res.remainder.amount)}`, 'ok', 4500);
+              return true;
+            } catch (e) {
+              return err(e.message);
+            }
+          },
+        },
+      ],
+      onOpen: (b) => {
+        const pv = $('#pv', b), prev = $('#pprev', b);
+        pv.addEventListener('input', () => {
+          const val = U.parseMoney(pv.value);
+          if (val === null || val <= 0) prev.textContent = `Informe um valor menor que ${U.money(t.amount)} para manter o restante em aberto.`;
+          else if (val > t.amount) prev.innerHTML = `<span class="neg">Valor acima do saldo em aberto (${U.money(t.amount)}).</span>`;
+          else if (val === t.amount) prev.innerHTML = '<b>Será quitado integralmente</b> (não ficará saldo em aberto).';
+          else prev.innerHTML = `Restará em aberto: <b class="money">${U.money(t.amount - val)}</b>`;
+        });
+        setTimeout(() => pv.focus(), 30);
+      },
+    });
+  }
+
+  return { screen, form, row, groupedList, bindList, signed, removeTx, partialModal, NEW_TITLE };
 })();
 
 // "Todos os lançamentos" agora fica dentro do Painel; Views.lancamentos mantém o formulário e as listas
 // usados por outras telas (não é mais uma rota: #/lancamentos abre o Painel).
 const PainelTx = TxScreens.screen(null, { embedded: true });
-Views.lancamentos = { route: false, form: TxScreens.form, row: TxScreens.row, groupedList: TxScreens.groupedList, bindList: TxScreens.bindList, signed: TxScreens.signed,
+Views.lancamentos = { route: false, form: TxScreens.form, row: TxScreens.row, groupedList: TxScreens.groupedList, bindList: TxScreens.bindList, signed: TxScreens.signed, partialModal: TxScreens.partialModal,
   setFilter: (o) => PainelTx.setFilter(o), list: PainelTx };
 Views.receitas = TxScreens.screen('receita');
 Views.despesas = TxScreens.screen('despesa');
